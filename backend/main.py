@@ -2,7 +2,9 @@ from __future__ import annotations
 import os, tempfile, threading
 from pathlib import Path
 from typing import Optional
+from routers.customers import router as customers_router
 from routers.products import router as products_router
+from routers.orders import router as orders_router
 from fastapi import FastAPI, File, HTTPException, UploadFile
 APP_DIR=Path(__file__).resolve().parent
 MODEL_NAME=os.getenv("WHISPER_MODEL","small")
@@ -12,6 +14,8 @@ MAX_AUDIO_BYTES=10*1024*1024
 ALLOWED={".wav",".mp3",".m4a",".mp4",".webm",".ogg",".flac",".aac"}
 app=FastAPI(title="OrderSpeak Urdu Speech Service",version="1.0.0")
 app.include_router(products_router)
+app.include_router(customers_router)
+app.include_router(orders_router)
 _model: Optional[object]=None
 _model_lock=threading.Lock()
 _transcribe_lock=threading.Lock()
