@@ -49,25 +49,48 @@ node server.js
 
 Open [the local demo](http://127.0.0.1:8787). The browser and server share the same ordering logic in `engine.js`. The local server keeps a single demo session in memory. Restarting it clears changes.
 
-### Optional voice and model integration
+### Voice-to-order backend (local Whisper, no API key required)
 
-Copy `.env.example` to `.env` and set `GROQ_API_KEY` locally. For text extraction, also set `GROQ_CHAT_MODEL` to a model in your account that supports JSON object responses. Start the server with the following command.
+The voice page now sends a recording through this pipeline when opened from the Node server:
 
-```sh
-node --env-file=.env server.js
+`Microphone / audio upload → voice-note storage → speech-to-text → transcript → product extraction → chatbot clarification → order draft`
+
+Audio remains saved in the distributor inbox for playback and download. The order engine never lets speech recognition invent catalogue IDs, prices or stock. Ambiguous oil variants and missing units are sent to the clarification workflow; the retailer must review and confirm the draft.
+
+### Start on Windows
+
+1. Open PowerShell in the project folder.
+2. Start the local Urdu speech service:
+
+```powershell
+.\start-backend.ps1
 ```
 
-The local parser handles common phrases. The server can send unrecognized text to Groq for a draft proposal. In the text chat, **Transcribe instead** is available when the Groq key is configured. Only this explicit action sends audio to Groq. Review the transcript before sending it. Keep API keys in the local environment and use sample orders for testing. Live model and microphone behavior still need testing with a configured account.
+3. Wait until Uvicorn reports that it is listening on `127.0.0.1:8000`. On first use, faster-whisper downloads the selected model (`small`) into `backend/models`; this needs an internet connection and may take a few minutes.
+4. Open a second PowerShell window in the project folder and run:
 
-[Groq text generation](https://console.groq.com/docs/text-chat) · [Groq transcription](https://console.groq.com/docs/speech-to-text)
+```powershell
+node server.js
+```
+
+5. Open `http://127.0.0.1:8787/voice.html`, record or upload Urdu audio, listen to the preview, then press **Send voice note**. The transcript and generated order draft/clarification appear in the retailer view. The audio is also retained in the distributor inbox.
+
+You can alternatively run `start-orderspeak.ps1` to open both services and the voice page. The backend defaults to CPU `int8` and the multilingual `small` model. Configure `WHISPER_MODEL`, `WHISPER_DEVICE` or `WHISPER_COMPUTE_TYPE` to change this. The backend health endpoint is `http://127.0.0.1:8000/health` and its API docs are at `http://127.0.0.1:8000/docs`.
+
+### Optional Groq integration
+
+Copy `.env.example` to `.env` and set `GROQ_API_KEY` locally. `GROQ_VOICE_MODEL` can select the Groq transcription model; `GROQ_CHAT_MODEL` enables optional model-assisted extraction for requests the local catalogue parser cannot confidently understand. If a Groq key is present, Groq is used for transcription; otherwise the local Whisper service is used. Keep API keys private and use sample orders for testing.
+
+Opening `voice.html` directly from disk keeps audio in browser IndexedDB and does not run server-side transcription. Use the Node-served URL above for the complete pipeline.
 
 ## Run the tests
 
 ```sh
-node --test engine.test.js ui.smoke.test.js voice.test.mjs
+python -m unittest discover -s backend -p "test_*.py"
+node --test engine.test.js ui.smoke.test.js voice.test.mjs server.integration.test.mjs
 ```
 
-The tests cover product clarification, repeat orders, combined stock checks, order totals, draft cancellation, duplicate confirmations and PDF generation. The interface smoke test uses a simulated document. Voice tests simulate the microphone and exercise local storage, playback, retries and deletion.
+The tests cover product clarification, repeat orders, combined stock checks, order totals, draft cancellation, duplicate confirmations and PDF generation. The interface smoke test uses a simulated document. Voice tests simulate microphone capture, note storage, playback, and the send-to-transcription request. The FastAPI tests exercise the speech API contract with a stub model. The server integration test uses a mock speech service to verify that a transcript reaches the product parser and clarification API.
 
 ## Local voice API
 

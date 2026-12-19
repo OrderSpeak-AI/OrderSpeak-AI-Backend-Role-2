@@ -1,8 +1,8 @@
 (function(root,factory){if(typeof module==='object'&&module.exports) module.exports=factory();else root.OrderSpeak=factory();})(typeof globalThis!=='undefined'?globalThis:this,function(){
 "use strict";
 const seed=[
- {id:'D001',name:'Dalda Cooking Oil',size:'1 L',unit:'pouch',price:585,carton:3510,pack:6,stock:72,aliases:['dalda cooking oil','dalda','cooking oil','oil','tail','tel','دالڈا','تیل','کوکنگ آئل'],category:'Oil'},
- {id:'D002',name:'Dalda Canola Oil',size:'1 L',unit:'pouch',price:620,carton:3720,pack:6,stock:18,aliases:['dalda canola oil','dalda','canola oil','canola','oil','tail','tel','دالڈا','تیل','کینولا'],category:'Oil'},
+ {id:'D001',name:'Dalda Cooking Oil',size:'1 L',unit:'pouch',price:585,carton:3510,pack:6,stock:72,aliases:['dalda cooking oil','dalda','cooking oil','oil','tail','tel','دالڈا','تیل','کوکنگ آئل','ڈالٹا ویل','ڈالٹا آئل','ڈالڈا آئل','ڈالڈا تیل','ڈالٹا تیل','ڈالٹا','ڈالڈا'],category:'Oil'},
+ {id:'D002',name:'Dalda Canola Oil',size:'1 L',unit:'pouch',price:620,carton:3720,pack:6,stock:18,aliases:['dalda canola oil','dalda','canola oil','canola','oil','tail','tel','دالڈا','تیل','کینولا','ڈالٹا ویل','ڈالٹا آئل','ڈالڈا آئل','ڈالڈا تیل','ڈالٹا تیل','ڈالٹا','ڈالڈا'],category:'Oil'},
  {id:'P001',name:'Pepsi',size:'1.5 L',unit:'bottle',price:170,carton:1020,pack:6,stock:36,aliases:['pepsi','پیپسی'],category:'Beverages'},
  {id:'P002',name:'Pepsi',size:'500 ml',unit:'bottle',price:85,carton:1020,pack:12,stock:144,aliases:['pepsi','پیپسی'],category:'Beverages'},
  {id:'S001',name:'White Sugar',size:'1 kg',unit:'packet',price:170,carton:1700,pack:10,stock:100,aliases:['white sugar','sugar','cheeni','chini','چینی'],category:'Staples'},
@@ -51,7 +51,7 @@ function draftResponse(s,prefix=''){
 }
 function normalize(t){
  const nums={'۰':'0','۱':'1','۲':'2','۳':'3','۴':'4','۵':'5','۶':'6','۷':'7','۸':'8','۹':'9','٠':'0','١':'1','٢':'2','٣':'3','٤':'4','٥':'5','٦':'6','٧':'7','٨':'8','٩':'9'};
- return String(t).toLowerCase().replace(/[۰-۹٠-٩]/g,c=>nums[c]).replace(/\b(one|aik|ek|two|do|three|teen|four|char|chaar|five|paanch|panch|six|che|chay|ten|das)\b/g,c=>({one:1,aik:1,ek:1,two:2,do:2,three:3,teen:3,four:4,char:4,chaar:4,five:5,paanch:5,panch:5,six:6,che:6,chay:6,ten:10})[c]).replace(/ایک/g,'1').replace(/دو(?=\s|$)/g,'2').replace(/تین/g,'3').replace(/چار/g,'4').replace(/پانچ/g,'5').replace(/دس/g,'10').replace(/لیٹر|ليٹر|litres?|liters?|ltr\b/g,'l').replace(/کلو|kilograms?/g,'kg').replace(/ملی\s*لیٹر/g,'ml').replace(/\b(ml|kg|l|g)\b/g,'$1').trim();
+ return String(t).toLowerCase().replace(/[۰-۹٠-٩]/g,c=>nums[c]).replace(/\b(one|aik|ek|two|do|three|teen|four|char|chaar|five|paanch|panch|six|che|chay|ten|das)\b/g,c=>({one:1,aik:1,ek:1,two:2,do:2,three:3,teen:3,four:4,char:4,chaar:4,five:5,paanch:5,panch:5,six:6,che:6,chay:6,ten:10})[c]).replace(/ایک/g,'1').replace(/دو(?=\s|$)/g,'2').replace(/تین/g,'3').replace(/چار/g,'4').replace(/پانچ|پاچ/g,'5').replace(/دس/g,'10').replace(/لیٹر|ليٹر|litres?|liters?|ltr\b/g,'l').replace(/کلو|kilograms?/g,'kg').replace(/ملی\s*لیٹر/g,'ml').replace(/\b(ml|kg|l|g)\b/g,'$1').trim();
 }
 const compact=t=>t.replace(/\s+/g,'');
 function matches(s,t){
@@ -64,7 +64,7 @@ function matches(s,t){
  return candidates;
 }
 function qtyOf(t){const q=normalize(t).replace(/\b\d+(?:\.\d+)?\s*(ml|kg|l|g)\b/g,'');const ns=[...q.matchAll(/(?:^|\s)(\d+(?:\.\d+)?)(?=$|\s|[,.])/g)].map(m=>Number(m[1]));return ns.length===1&&Number.isInteger(ns[0])&&ns[0]>0&&ns[0]<=1000?ns[0]:null}
-function unitOf(t){const q=normalize(t);if(/\b(cartons?|ctn|karton|cases?|boxes?)\b|کارٹن|ڈبے/.test(q))return 'carton';if(/\b(packets?|packs?|pieces?|bottles?|bags?|pouches?|units?)\b|پیکٹ|بوتل|پیک/.test(q))return 'unit';return null}
+function unitOf(t){const q=normalize(t);if(/\b(cartons?|ctn|karton|cases?|boxes?)\b|کارٹن|کارتن|کٹن|ڈبے/.test(q))return 'carton';if(/\b(packets?|packs?|pieces?|bottles?|bags?|pouches?|units?)\b|پیکٹ|پکٹ|پیک|بوتل/.test(q))return 'unit';return null}
 function parse(s,t){return {text:t,candidates:matches(s,t).map(p=>p.id),qty:qtyOf(t),unit:unitOf(t),id:null}}
 function ask(s,prefix=''){
  const p=s.pending[0];let msg,actions=[];

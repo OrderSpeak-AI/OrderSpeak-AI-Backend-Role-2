@@ -13,3 +13,20 @@ test('an invalid model proposal is rejected without mutation',()=>{let s=start()
 test('price queries do not create an order',()=>{let s=start(),r=msg(s,'Aaj Dalda oil ka kya rate hai?');assert.match(r.messages.at(-1).text,/3,510/);assert.equal(r.draft.lines.length,0)});
 test('Urdu text with integer quantity',()=>{let s=start(),r=msg(s,'5 پیکٹ چینی');assert.equal(r.draft.total,850)});
 test('stale actions cannot alter the latest draft',()=>{let s=start();msg(s,'2 cartons Pepsi 500ml');const v=s.version;act(s,'adjust',{id:'P002',qty:1,unit:'carton'});E.action(s,{type:'confirm',version:v});assert.equal(s.orders.length,1)});
+
+
+test('Urdu voice transcript extracts two items and keeps oil variant clarification',()=>{
+ let s=start();
+ let r=msg(s,'مجھے دو کٹن ڈالٹا ویل اور پاچ پکٹ چینی چاہئے');
+ assert.equal(r.pending.length,2);
+ assert.deepEqual(r.pending[0].candidates,['D001','D002']);
+ assert.equal(r.pending[0].qty,2);
+ assert.equal(r.pending[0].unit,'carton');
+ assert.equal(r.pending[1].candidates[0],'S001');
+ assert.equal(r.pending[1].qty,5);
+ assert.equal(r.pending[1].unit,'unit');
+ r=act(s,'pick',{id:'D001'});
+ assert.equal(r.draft.total,7870);
+ assert.equal(r.draft.lines.length,2);
+ assert.equal(r.draft.ready,true);
+});

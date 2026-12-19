@@ -45,7 +45,7 @@ function simulatedPage(deny=false){
  }
  const nodes=Object.fromEntries([...file.matchAll(/ id="([^"]+)"/g)].map(m=>[m[1],new Element()]));
  const document={documentElement:{dataset:{storage:'node'}},getElementById:k=>nodes[k],createElement:()=>new Element(),querySelectorAll:()=>[],addEventListener(){}};
- const state={stopped:false,uploads:[],requests:0};
+ const state={stopped:false,uploads:[],requests:0,processed:[]};
  const track={stop(){state.stopped=true}};
  const navigator={mediaDevices:{getUserMedia:async options=>{
    state.requests++;assert.equal(options.audio,true);assert.equal(options.video,false);
@@ -58,6 +58,10 @@ function simulatedPage(deny=false){
   stop(){this.state='inactive';queueMicrotask(()=>{this.ondataavailable({data:new Blob([audio])});this.onstop()})}
  }
  const fetch=async(path,options)=>{
+  if(path==='/api/chat/voice'){
+   state.processed.push(options.body);
+   return Response.json({text:'2 cartons Dalda oil',order_result:{messages:[{text:'Please choose oil variant.'}],draft:{lines:[],total:0}}});
+  }
   if(options.method==='PUT'){
    state.uploads.push(options.body);state.id=path.split('/').at(-1);
    return Response.json({note:{id:state.id,type:'audio/wav',created:Date.now()}});
@@ -75,7 +79,7 @@ test('microphone preview is local until Send is explicitly pressed',async()=>{
  nodes.stop.onclick();await new Promise(r=>setImmediate(r));
  assert.ok(state.stopped);assert.equal(nodes.preview.hidden,false);assert.equal(state.uploads.length,0);
  await Promise.all([nodes.send.onclick(),nodes.send.onclick()]);
- assert.equal(state.uploads.length,1);assert.deepEqual(Buffer.from(await state.uploads[0].arrayBuffer()),audio);
+ assert.equal(state.uploads.length,1);assert.deepEqual(Buffer.from(await state.uploads[0].arrayBuffer()),audio);assert.equal(state.processed.length,1);assert.equal(Buffer.from(await state.processed[0].arrayBuffer()).length,audio.length);
  nodes.inbox.onclick();assert.match(nodes.subtitle.textContent,/1 voice note/);
 });
 test('discard stops the microphone and does not upload',async()=>{

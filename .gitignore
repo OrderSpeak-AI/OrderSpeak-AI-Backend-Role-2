@@ -12,3 +12,11 @@ coverage/
 npm-debug.log*
 .DS_Store
 Thumbs.db
+
+# Local speech service runtime
+backend/.venv/
+backend/models/
+backend/uploads/
+__pycache__/
+*.pyc
+.env

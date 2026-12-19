@@ -49,17 +49,36 @@ const server=http.createServer(async(req,res)=>{
    try {return await handleNotes(req,res,bucket)}catch{return out(res,503,{error:'Could not access the local voice inbox. Check local storage.'})}
   }
   if(req.method==='GET'&&assets[p]){let [f,type]=assets[p];let content=fs.readFileSync(path.join(__dirname,f));if(p==='/')content=content.toString().replace('<html lang="en">','<html lang="en" data-server="true">');res.writeHead(200,{'Content-Type':type,'Cache-Control':'no-store'});return res.end(content)}
-  if(req.method==='GET'&&p==='/api/config')return out(res,200,{ai:!!(key&&model),voice:!!key});
+  if(req.method==='GET'&&p==='/api/config'){
+    let localVoice=false;try{const base=(process.env.WHISPER_URL||'http://127.0.0.1:8000/transcribe').replace(/\/transcribe$/,'');const h=await fetch(base+'/health',{signal:AbortSignal.timeout(1200)});localVoice=h.ok}catch{}
+    return out(res,200,{ai:!!(key&&model),voice:!!key||localVoice,voiceProvider:key?'groq':localVoice?'local-whisper':'unavailable'});
+  }
   if(req.method==='GET'&&p==='/api/state')return out(res,200,E.view(state));
   if(req.method!=='POST')return out(res,404,{error:'Not found.'});
   if(inFlight)return out(res,409,{error:'Another operation is in progress. Try again.'});
   inFlight=true;
   try{
    if(p==='/api/chat/voice'){
-    if(!key)return out(res,503,{error:'Configure GROQ_API_KEY to enable transcription.'});
     const bytes=await read(req,10*1024*1024);if(!bytes.length)return out(res,400,{error:'Audio is empty.'});
-    const ext=(req.headers['x-filename']||'').toString().split('.').pop().toLowerCase();if(!['flac','mp3','mp4','mpeg','mpga','m4a','ogg','wav','webm'].includes(ext))return out(res,400,{error:'Upload a supported audio file (MP3, WAV, OGG, M4A or WebM).'});
-    const form=new FormData();form.set('model',process.env.GROQ_VOICE_MODEL||'whisper-large-v3-turbo');form.set('response_format','json');form.set('file',new Blob([bytes],{type:req.headers['content-type']||'application/octet-stream'}),'voice.'+ext);const result=await groq('audio/transcriptions',form);return out(res,200,{text:result.text||''})
+    const ext=(req.headers['x-filename']||'').toString().split('.').pop().toLowerCase();
+    if(!['flac','mp3','mp4','mpeg','mpga','m4a','ogg','wav','webm','aac'].includes(ext))return out(res,400,{error:'Upload a supported audio file (AAC, MP3, WAV, OGG, M4A or WebM).'});
+    let transcript='';
+    if(key){
+      const form=new FormData();form.set('model',process.env.GROQ_VOICE_MODEL||'whisper-large-v3-turbo');form.set('response_format','json');
+      form.set('file',new Blob([bytes],{type:req.headers['content-type']||'application/octet-stream'}),'voice.'+ext);
+      const result=await groq('audio/transcriptions',form);transcript=String(result.text||'').trim();
+    }else{
+      const form=new FormData();form.set('file',new Blob([bytes],{type:req.headers['content-type']||'application/octet-stream'}),'voice.'+ext);
+      let response;
+      try{response=await fetch(process.env.WHISPER_URL||'http://127.0.0.1:8000/transcribe',{method:'POST',body:form,signal:AbortSignal.timeout(180000)})}
+      catch{return out(res,503,{error:'Local Urdu speech service is not running. Start it with start-backend.ps1, then retry.'})}
+      const result=await response.json().catch(()=>({}));
+      if(!response.ok)return out(res,response.status,{error:result.detail||result.error||'Local speech recognition failed.'});
+      transcript=String(result.text||'').trim();
+    }
+    if(!transcript)return out(res,422,{error:'No speech was detected. Record again or upload a clearer audio file.'});
+    const order_result=await processText(transcript);
+    return out(res,200,{text:transcript,order_result});
    }
    if(!['/api/chat/message','/api/chat/action','/api/reset'].includes(p))return out(res,404,{error:'Not found.'});
    if(!String(req.headers['content-type']).startsWith('application/json'))return out(res,415,{error:'Send application/json.'});

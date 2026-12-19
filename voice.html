@@ -86,7 +86,7 @@ for(const n of document.querySelectorAll('.bars'))for(const h of [6,14,9,21,10,2
 const mode=document.documentElement.dataset.storage,local=mode==='browser',hosted=mode==='hosted';
 const endpoint='/api/voice-notes',maxBytes=10*1024*1024;
 let inbox=location.hash==='#inbox',items=[],phase='idle',draft=null,discardURL=null,active=null,attempt=0,revision=0,removeId='',loading=false;
-let urls=[],refreshAgain=false;
+let urls=[],refreshAgain=false,latestResult=null;
 const fmt=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
 function announce(t){$('feedback').textContent=t}
 function warn(t=''){$('alert').textContent=t;$('alert').hidden=!t}
@@ -175,6 +175,17 @@ function view(){
  if(!inbox&&items.length){
   const response=bubble('receipt');response.append(make('span','',local?'Saved in this browser’s demo inbox.':'Voice note received in the distributor inbox.'),control('Open inbox',()=>switchView(true),'inboxlink'));
  }
+ if(!inbox&&latestResult){
+  const resultBubble=bubble('receipt');
+  resultBubble.append(make('p','','Transcript: '+latestResult.text));
+  const last=latestResult.order_result?.messages?.at(-1);
+  if(last?.text)resultBubble.append(make('p','','Order assistant: '+last.text));
+  const lines=latestResult.order_result?.draft?.lines||[];
+  if(lines.length){
+   const summary=make('p','','Draft: '+lines.map(x=>x.qty+' '+(x.unit==='carton'?'cartons':x.unitLabel||'units')+' '+x.name+' — Rs. '+x.total).join('; ')+' | Total Rs. '+latestResult.order_result.draft.total);
+   summary.style.marginTop='8px';resultBubble.append(summary);
+  }
+ }
  feed.scrollTop=inbox?0:feed.scrollHeight;
 }
 function switchView(next){
@@ -223,8 +234,22 @@ $('send').onclick=async()=>{
  try{
   const note=await saveNote(draft);revision++;
   items=items.filter(n=>n.id!==note.id);items.push(note);
-  clearDraft();stage('idle');view();announce('Voice note saved in the distributor inbox.');load();
- }catch(e){stage('preview');warn(e.message+' Your recording is still here.')}
+  if(!local){
+   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),180000);
+   try{
+    const response=await fetch('/api/chat/voice',{method:'POST',body:draft.blob,headers:{'Content-Type':draft.type,'X-Filename':'voice.'+extension(draft.type)},signal:controller.signal});
+    const result=await response.json().catch(()=>null);
+    if(!response.ok||!result)throw new Error(result?.error||'Speech recognition failed.');
+    latestResult=result;
+    clearDraft();stage('idle');view();announce('Voice transcribed and order draft prepared. Review the transcript and draft before confirming.');load();
+   }finally{clearTimeout(timer)}
+  }else{
+   clearDraft();stage('idle');view();announce('Voice note saved locally. Run the Node server to enable speech-to-text and order extraction.');
+  }
+ }catch(e){
+  if(phase==='sending')stage('preview');
+  warn((e.name==='AbortError'?'Speech recognition timed out. ':e.message+' ')+'Your audio is saved in the inbox. Retry Send to process it again.');
+ }
 };
 $('upload').onclick=()=>{warn();$('file').click()};
 $('file').onchange=()=>{const f=$('file').files[0];$('file').value='';if(f&&phase==='idle')review(f)};
