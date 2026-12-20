@@ -15,7 +15,7 @@ Thumbs.db
 
 # Local speech service runtime
 backend/.venv/
-backend/models/
+
 backend/uploads/
 __pycache__/
 *.pyc
