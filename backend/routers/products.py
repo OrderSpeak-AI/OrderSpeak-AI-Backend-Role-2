@@ -74,7 +74,8 @@ from sqlalchemy.orm import Session
 import csv
 import io
 from decimal import Decimal, InvalidOperation
-
+from math import ceil
+from sqlalchemy import func, or_, select
 from fastapi import File, UploadFile
 from database.connection import get_db
 from models.product import Product
@@ -93,31 +94,84 @@ class ProductUpdate(BaseModel):
     stockUnits: int | None = Field(default=None, ge=0)
 
 
-@router.get("/", response_model=list[ProductResponse])
+# @router.get("/", response_model=list[ProductResponse])
+# def get_products(
+#     search: str | None = Query(default=None, description="Search products"),
+#     skip: int = Query(default=0, ge=0),
+#     limit: int = Query(default=50, ge=1, le=100),
+#     db: Session = Depends(get_db),
+# ):
+#     """Get active products, optionally filtered by a search term."""
+
+#     statement = select(Product).where(Product.active.is_(True))
+
+#     if search:
+#         search_term = f"%{search.strip()}%"
+#         statement = statement.where(
+#             or_(
+#                 Product.name.ilike(search_term),
+#                 Product.brand.ilike(search_term),
+#                 Product.sku.ilike(search_term),
+#                 Product.category.ilike(search_term),
+#             )
+#         )
+
+#     statement = statement.order_by(Product.name).offset(skip).limit(limit)
+
+#     return db.scalars(statement).all()
+
+@router.get("/")
 def get_products(
     search: str | None = Query(default=None, description="Search products"),
-    skip: int = Query(default=0, ge=0),
-    limit: int = Query(default=50, ge=1, le=100),
+    is_low_stock: bool | None = Query(default=None, alias="isLowStock"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=10, ge=1, le=100, alias="pageSize"),
     db: Session = Depends(get_db),
 ):
-    """Get active products, optionally filtered by a search term."""
+    """Get active products with search, low-stock filtering, and pagination."""
 
     statement = select(Product).where(Product.active.is_(True))
+    count_statement = select(func.count(Product.id)).where(
+        Product.active.is_(True)
+    )
 
-    if search:
+    if search and search.strip():
         search_term = f"%{search.strip()}%"
-        statement = statement.where(
-            or_(
-                Product.name.ilike(search_term),
-                Product.brand.ilike(search_term),
-                Product.sku.ilike(search_term),
-                Product.category.ilike(search_term),
-            )
+        filters = or_(
+            Product.name.ilike(search_term),
+            Product.brand.ilike(search_term),
+            Product.sku.ilike(search_term),
+            Product.category.ilike(search_term),
         )
+        statement = statement.where(filters)
+        count_statement = count_statement.where(filters)
 
-    statement = statement.order_by(Product.name).offset(skip).limit(limit)
+    # Low-stock threshold is 5 units.
+    if is_low_stock is True:
+        statement = statement.where(Product.available_units <= 5)
+        count_statement = count_statement.where(Product.available_units <= 5)
+    elif is_low_stock is False:
+        statement = statement.where(Product.available_units > 5)
+        count_statement = count_statement.where(Product.available_units > 5)
 
-    return db.scalars(statement).all()
+    total = db.scalar(count_statement) or 0
+
+    products = db.scalars(
+        statement.order_by(Product.name, Product.id)
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    ).all()
+
+    return {
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": ceil(total / page_size) if total else 0,
+        "items": [
+            ProductResponse.model_validate(product)
+            for product in products
+        ],
+    }
 
 
 @router.get("/{product_id}", response_model=ProductResponse)
