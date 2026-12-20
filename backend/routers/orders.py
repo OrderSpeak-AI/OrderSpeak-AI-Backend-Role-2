@@ -10,7 +10,10 @@ from models.profile import Profile
 from schemas.order import OrderCreate, OrderResponse
 from decimal import Decimal
 from datetime import datetime, timezone
-from decimal import Decimal
+from math import ceil
+
+from sqlalchemy import select, func, or_, cast, String
+
 from uuid import UUID
 from schemas.order_item import (
     OrderItemCreate,
@@ -881,35 +884,117 @@ def repeat_order(
         raise
 
 
-@router.get("/", response_model=list[OrderResponse])
+# @router.get("/", response_model=list[OrderResponse])
+# def get_orders(
+#     retailer_id: UUID | None = Query(default=None),
+#     order_status: str | None = Query(
+#         default=None,
+#         alias="status",
+#         pattern="^(draft|needs_clarification|ready|confirmed|fulfilled|cancelled)$",
+#     ),
+#     skip: int = Query(default=0, ge=0),
+#     limit: int = Query(default=50, ge=1, le=100),
+#     db: Session = Depends(get_db),
+# ):
+#     statement = select(Order)
+
+#     if retailer_id is not None:
+#         statement = statement.where(
+#             Order.retailer_id == retailer_id
+#         )
+
+#     if order_status is not None:
+#         statement = statement.where(
+#             Order.status == order_status
+#         )
+
+#     statement = (
+#         statement
+#         .order_by(Order.created_at.desc(), Order.id)
+#         .offset(skip)
+#         .limit(limit)
+#     )
+
+#     return db.scalars(statement).all()
+
+@router.get("/")
 def get_orders(
-    retailer_id: UUID | None = Query(default=None),
-    order_status: str | None = Query(
-        default=None,
-        alias="status",
-        pattern="^(draft|needs_clarification|ready|confirmed|fulfilled|cancelled)$",
-    ),
-    skip: int = Query(default=0, ge=0),
-    limit: int = Query(default=50, ge=1, le=100),
+    status: str | None = None,
+    search: str | None = None,
+    customer_id: UUID | None = Query(default=None, alias="customerId"),
+    # customer_id: uuid.UUID | None = Query(default=None, alias="customerId"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=10, ge=1, le=100, alias="pageSize"),
     db: Session = Depends(get_db),
 ):
-    statement = select(Order)
-
-    if retailer_id is not None:
-        statement = statement.where(
-            Order.retailer_id == retailer_id
-        )
-
-    if order_status is not None:
-        statement = statement.where(
-            Order.status == order_status
-        )
-
+    # Join orders with retailers
     statement = (
-        statement
-        .order_by(Order.created_at.desc(), Order.id)
-        .offset(skip)
-        .limit(limit)
+        select(Order)
+        .join(Profile, Profile.id == Order.retailer_id)
     )
 
-    return db.scalars(statement).all()
+    count_statement = (
+        select(func.count(Order.id))
+        .select_from(Order)
+        .join(Profile, Profile.id == Order.retailer_id)
+    )
+
+    filters = []
+
+    # Filter by order status
+    if status:
+        filters.append(Order.status == status)
+
+    # Filter by retailer/customer ID
+    if customer_id:
+        filters.append(Order.retailer_id == customer_id)
+
+    # Search by order ID, retailer name, or shop name
+    if search:
+        search_term = f"%{search.strip()}%"
+
+        filters.append(
+            or_(
+                cast(Order.id, String).ilike(search_term),
+                Order.retailer_name_snapshot.ilike(search_term),
+                Profile.name.ilike(search_term),
+                Profile.shop_name.ilike(search_term),
+            )
+        )
+
+    if filters:
+        statement = statement.where(*filters)
+        count_statement = count_statement.where(*filters)
+
+    # Total matching orders
+    total = db.scalar(count_statement) or 0
+
+    # Pagination
+    orders = db.scalars(
+        statement
+        .order_by(Order.created_at.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    ).all()
+
+    return {
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": ceil(total / page_size) if total else 0,
+        "items": [
+            {
+                "id": order.id,
+                "retailer_id": order.retailer_id,
+                "conversation_id": order.conversation_id,
+                "status": order.status,
+                "revision": order.revision,
+                "total": order.total,
+                "retailer_name": order.retailer_name_snapshot,
+                "created_at": order.created_at,
+                "updated_at": order.updated_at,
+                "confirmed_at": order.confirmed_at,
+            }
+            for order in orders
+        ],
+    }

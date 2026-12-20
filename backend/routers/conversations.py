@@ -5,7 +5,8 @@ from datetime import datetime
 from uuid import UUID
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
-
+from models.order import Order
+from models.order_item import OrderItem
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 from fastapi import HTTPException
@@ -217,4 +218,76 @@ def create_conversation_message(
         "text": message.text,
         "client_message_id": message.client_message_id,
         "created_at": message.created_at,
+    }
+
+
+@router.get("/{conversation_id}/draft")
+def get_conversation_draft(
+    conversation_id: UUID,
+    db: Session = Depends(get_db),
+):
+    # Check whether the conversation exists
+    conversation = db.scalar(
+        select(Conversation).where(
+            Conversation.id == conversation_id
+        )
+    )
+
+    if not conversation:
+        raise HTTPException(
+            status_code=404,
+            detail="Conversation not found",
+        )
+
+    # Find the latest active draft order for this conversation
+    order = db.scalar(
+        select(Order)
+        .where(
+            Order.conversation_id == conversation_id,
+            Order.status.in_([
+                "draft",
+                "needs_clarification",
+                "ready",
+            ]),
+        )
+        .order_by(Order.created_at.desc())
+        .limit(1)
+    )
+
+    if not order:
+        return None
+
+    # Fetch order items
+    items = db.scalars(
+        select(OrderItem).where(
+            OrderItem.order_id == order.id
+        )
+    ).all()
+
+    return {
+        "id": order.id,
+        "retailer_id": order.retailer_id,
+        "conversation_id": order.conversation_id,
+        "status": order.status,
+        "revision": order.revision,
+        "total": order.total,
+        "pending_details": order.pending_details,
+        "created_at": order.created_at,
+        "updated_at": order.updated_at,
+        "items": [
+            {
+                "id": item.id,
+                "product_id": item.product_id,
+                "quantity": item.quantity,
+                "unit": item.unit,
+                "base_units": item.base_units,
+                "sku": item.sku_snapshot,
+                "name": item.name_snapshot,
+                "pack_size": item.pack_snapshot,
+                "unit_price": item.unit_price,
+                "line_total": item.line_total,
+                "quoted_available_units": item.quoted_available_units,
+            }
+            for item in items
+        ],
     }
