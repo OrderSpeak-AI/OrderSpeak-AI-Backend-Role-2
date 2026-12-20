@@ -86,20 +86,20 @@ def create_order(
 
     return new_order
 
-@router.get("/", response_model=list[OrderResponse])
-def get_orders(
-    skip: int = Query(default=0, ge=0),
-    limit: int = Query(default=50, ge=1, le=100),
-    db: Session = Depends(get_db),
-):
-    statement = (
-        select(Order)
-        .order_by(Order.created_at.desc(), Order.id)
-        .offset(skip)
-        .limit(limit)
-    )
+# @router.get("/", response_model=list[OrderResponse])
+# def get_orders(
+#     skip: int = Query(default=0, ge=0),
+#     limit: int = Query(default=50, ge=1, le=100),
+#     db: Session = Depends(get_db),
+# ):
+#     statement = (
+#         select(Order)
+#         .order_by(Order.created_at.desc(), Order.id)
+#         .offset(skip)
+#         .limit(limit)
+#     )
 
-    return db.scalars(statement).all()
+#     return db.scalars(statement).all()
 
 # Add this endpoint below get_orders.
 
@@ -697,3 +697,219 @@ def delete_order_item(
     except Exception:
         db.rollback()
         raise
+
+
+@router.post(
+    "/{order_id}/repeat",
+    response_model=OrderResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def repeat_order(
+    order_id: UUID,
+    db: Session = Depends(get_db),
+):
+    try:
+        # Lock the original order.
+        source_order = db.scalar(
+            select(Order)
+            .where(Order.id == order_id)
+            .with_for_update()
+        )
+
+        if source_order is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Original order not found",
+            )
+
+        if source_order.status not in ("confirmed", "fulfilled"):
+            raise HTTPException(
+                status_code=400,
+                detail="Only confirmed or fulfilled orders can be repeated",
+            )
+
+        # Retrieve original order items.
+        source_items = db.scalars(
+            select(OrderItem)
+            .where(OrderItem.order_id == source_order.id)
+            .order_by(OrderItem.product_id)
+        ).all()
+
+        if not source_items:
+            raise HTTPException(
+                status_code=400,
+                detail="Original order has no items",
+            )
+
+        product_ids = sorted({
+            item.product_id for item in source_items
+        })
+
+        # Lock current products.
+        products = db.scalars(
+            select(Product)
+            .where(Product.id.in_(product_ids))
+            .order_by(Product.id)
+            .with_for_update()
+        ).all()
+
+        product_map = {
+            product.id: product for product in products
+        }
+
+        if len(product_map) != len(product_ids):
+            raise HTTPException(
+                status_code=409,
+                detail="One or more original products no longer exist",
+            )
+
+        required_units = {}
+        new_items_data = []
+        new_total = Decimal("0")
+
+        # Recalculate using current product prices and carton sizes.
+        for old_item in source_items:
+            product = product_map[old_item.product_id]
+
+            if not product.active:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Product {product.name} is inactive",
+                )
+
+            if old_item.unit == "carton":
+                if product.wholesale_carton_price is None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Carton price unavailable for {product.name}",
+                    )
+
+                base_units = (
+                    old_item.quantity * product.units_per_carton
+                )
+                unit_price = product.wholesale_carton_price
+
+            else:
+                base_units = old_item.quantity
+                unit_price = product.wholesale_unit_price
+
+            line_total = Decimal(old_item.quantity) * unit_price
+
+            required_units[product.id] = (
+                required_units.get(product.id, 0) + base_units
+            )
+
+            new_items_data.append({
+                "product": product,
+                "quantity": old_item.quantity,
+                "unit": old_item.unit,
+                "base_units": base_units,
+                "unit_price": unit_price,
+                "line_total": line_total,
+            })
+
+            new_total += line_total
+
+        # Check the total required stock for each product.
+        stock_issues = []
+
+        for product_id, required in required_units.items():
+            product = product_map[product_id]
+
+            if required > product.available_units:
+                stock_issues.append({
+                    "product": product.name,
+                    "required_units": required,
+                    "available_units": product.available_units,
+                })
+
+        if stock_issues:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "Insufficient stock to repeat this order",
+                    "stock_issues": stock_issues,
+                },
+            )
+
+        # Create a new draft order.
+        new_order = Order(
+            retailer_id=source_order.retailer_id,
+            conversation_id=source_order.conversation_id,
+            source_order_id=source_order.id,
+            status="draft",
+            revision=1,
+            total=new_total,
+            retailer_name_snapshot=source_order.retailer_name_snapshot,
+        )
+
+        db.add(new_order)
+        db.flush()
+
+        # Copy items with current prices and product information.
+        for item_data in new_items_data:
+            product = item_data["product"]
+
+            new_item = OrderItem(
+                order_id=new_order.id,
+                product_id=product.id,
+                quantity=item_data["quantity"],
+                unit=item_data["unit"],
+                base_units=item_data["base_units"],
+                sku_snapshot=product.sku,
+                name_snapshot=product.name,
+                pack_snapshot=product.pack_size,
+                unit_price=item_data["unit_price"],
+                line_total=item_data["line_total"],
+                product_version=product.version,
+                quoted_available_units=product.available_units,
+            )
+
+            db.add(new_item)
+
+        db.commit()
+        db.refresh(new_order)
+
+        return new_order
+
+    except HTTPException:
+        db.rollback()
+        raise
+
+    except Exception:
+        db.rollback()
+        raise
+
+
+@router.get("/", response_model=list[OrderResponse])
+def get_orders(
+    retailer_id: UUID | None = Query(default=None),
+    order_status: str | None = Query(
+        default=None,
+        alias="status",
+        pattern="^(draft|needs_clarification|ready|confirmed|fulfilled|cancelled)$",
+    ),
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=100),
+    db: Session = Depends(get_db),
+):
+    statement = select(Order)
+
+    if retailer_id is not None:
+        statement = statement.where(
+            Order.retailer_id == retailer_id
+        )
+
+    if order_status is not None:
+        statement = statement.where(
+            Order.status == order_status
+        )
+
+    statement = (
+        statement
+        .order_by(Order.created_at.desc(), Order.id)
+        .offset(skip)
+        .limit(limit)
+    )
+
+    return db.scalars(statement).all()
