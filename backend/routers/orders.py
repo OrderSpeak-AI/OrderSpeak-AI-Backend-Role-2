@@ -9,8 +9,22 @@ from models.order import Order
 from models.profile import Profile
 from schemas.order import OrderCreate, OrderResponse
 from decimal import Decimal
+from datetime import datetime, timezone
+from decimal import Decimal
+from uuid import UUID
+from schemas.order_item import (
+    OrderItemCreate,
+    OrderItemResponse,
+    OrderItemUpdate,
+)
+
+from models.inventory_movement import InventoryMovement
 
 from models.order_item import OrderItem
+
+from schemas.order import OrderCreate, OrderResponse
+from schemas.order_item import OrderItemCreate, OrderItemResponse
+
 from models.product import Product
 from schemas.order_item import OrderItemCreate, OrderItemResponse
 router = APIRouter(prefix="/api/orders", tags=["Orders"])
@@ -205,3 +219,481 @@ def add_order_item(
     return new_item
 
 
+
+@router.post(
+    "/{order_id}/confirm",
+    response_model=OrderResponse,
+)
+def confirm_order(
+    order_id: UUID,
+    db: Session = Depends(get_db),
+):
+    try:
+        # Lock the order to prevent simultaneous confirmations.
+        order = db.scalar(
+            select(Order)
+            .where(Order.id == order_id)
+            .with_for_update()
+        )
+
+        if order is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Order not found",
+            )
+
+        # Idempotency: do not reserve stock again.
+        if order.status == "confirmed":
+            return order
+
+        if order.status != "draft":
+            raise HTTPException(
+                status_code=400,
+                detail="Only draft orders can be confirmed",
+            )
+
+        # Retrieve order items.
+        items = db.scalars(
+            select(OrderItem)
+            .where(OrderItem.order_id == order.id)
+            .order_by(OrderItem.product_id)
+            .with_for_update()
+        ).all()
+
+        if not items:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot confirm an empty order",
+            )
+
+        # Lock products in a consistent order to reduce deadlock risk.
+        product_ids = sorted({item.product_id for item in items})
+
+        products = db.scalars(
+            select(Product)
+            .where(Product.id.in_(product_ids))
+            .order_by(Product.id)
+            .with_for_update()
+        ).all()
+
+        product_map = {product.id: product for product in products}
+
+        if len(product_map) != len(product_ids):
+            raise HTTPException(
+                status_code=409,
+                detail="One or more products no longer exist",
+            )
+
+        required_units = {}
+        price_changed = False
+        stock_issues = []
+
+        # Recheck current prices and stock.
+        for item in items:
+            product = product_map[item.product_id]
+
+            if not product.active:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Product {product.name} is inactive",
+                )
+
+            if item.unit == "carton":
+                if product.wholesale_carton_price is None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Carton price is unavailable for {product.name}",
+                    )
+
+                current_price = product.wholesale_carton_price
+            else:
+                current_price = product.wholesale_unit_price
+
+            current_line_total = Decimal(item.quantity) * current_price
+
+            if (
+                item.unit_price != current_price
+                or item.product_version != product.version
+            ):
+                price_changed = True
+
+            # Refresh the quoted values.
+            item.unit_price = current_price
+            item.line_total = current_line_total
+            item.product_version = product.version
+            item.quoted_available_units = product.available_units
+
+            required_units[item.product_id] = (
+                required_units.get(item.product_id, 0) + item.base_units
+            )
+
+        # Check total required stock for each product.
+        for product_id, units in required_units.items():
+            product = product_map[product_id]
+
+            if units > product.available_units:
+                stock_issues.append(
+                    {
+                        "product": product.name,
+                        "required_units": units,
+                        "available_units": product.available_units,
+                    }
+                )
+
+        # Refresh the order total using current prices.
+        order.total = sum(
+            (item.line_total for item in items),
+            Decimal("0"),
+        )
+
+        # Never reserve stock when the quote needs retailer approval.
+        if price_changed or stock_issues:
+            db.commit()
+
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": (
+                        "Order details or stock availability have changed. "
+                        "Please review the updated order before confirming."
+                    ),
+                    "price_changed": price_changed,
+                    "stock_issues": stock_issues,
+                    "updated_order_id": str(order.id),
+                    "updated_total": str(order.total),
+                },
+            )
+
+        # Reserve stock and record inventory movements.
+        for product_id, units in required_units.items():
+            product = product_map[product_id]
+
+            product.available_units -= units
+            product.version += 1
+            product.updated_at = datetime.now(timezone.utc)
+
+            movement = InventoryMovement(
+                order_id=order.id,
+                product_id=product.id,
+                kind="reserve",
+                units=units,
+            )
+            db.add(movement)
+
+        order.status = "confirmed"
+        order.confirmed_at = datetime.now(timezone.utc)
+        order.updated_at = datetime.now(timezone.utc)
+
+        db.commit()
+        db.refresh(order)
+
+        return order
+
+    except HTTPException:
+        raise
+
+    except Exception:
+        db.rollback()
+        raise
+
+@router.post(
+    "/{order_id}/cancel",
+    response_model=OrderResponse,
+)
+def cancel_order(
+    order_id: UUID,
+    db: Session = Depends(get_db),
+):
+    try:
+        # Lock the order to prevent simultaneous confirmation/cancellation.
+        order = db.scalar(
+            select(Order)
+            .where(Order.id == order_id)
+            .with_for_update()
+        )
+
+        if order is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Order not found",
+            )
+
+        # Idempotency: already cancelled orders need no further action.
+        if order.status == "cancelled":
+            return order
+
+        if order.status == "fulfilled":
+            raise HTTPException(
+                status_code=400,
+                detail="Fulfilled orders cannot be cancelled",
+            )
+
+        if order.status not in ("draft", "confirmed"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Orders with status '{order.status}' cannot be cancelled",
+            )
+
+        # Draft orders have not reserved stock.
+        if order.status == "confirmed":
+            movements = db.scalars(
+                select(InventoryMovement)
+                .where(InventoryMovement.order_id == order.id)
+            ).all()
+
+            # Calculate the net reserved quantity for each product.
+            reserved_units = {}
+
+            for movement in movements:
+                if movement.kind == "reserve":
+                    reserved_units[movement.product_id] = (
+                        reserved_units.get(movement.product_id, 0)
+                        + movement.units
+                    )
+                elif movement.kind == "release":
+                    reserved_units[movement.product_id] = (
+                        reserved_units.get(movement.product_id, 0)
+                        - movement.units
+                    )
+
+            # Only release quantities that are still reserved.
+            remaining_reservations = {
+                product_id: units
+                for product_id, units in reserved_units.items()
+                if units > 0
+            }
+
+            product_ids = sorted(remaining_reservations)
+
+            if product_ids:
+                products = db.scalars(
+                    select(Product)
+                    .where(Product.id.in_(product_ids))
+                    .order_by(Product.id)
+                    .with_for_update()
+                ).all()
+
+                product_map = {
+                    product.id: product for product in products
+                }
+
+                if len(product_map) != len(product_ids):
+                    raise HTTPException(
+                        status_code=409,
+                        detail="A reserved product could not be found",
+                    )
+
+                for product_id, units in remaining_reservations.items():
+                    product = product_map[product_id]
+
+                    product.available_units += units
+                    product.version += 1
+                    product.updated_at = datetime.now(timezone.utc)
+
+                    db.add(
+                        InventoryMovement(
+                            order_id=order.id,
+                            product_id=product_id,
+                            kind="release",
+                            units=units,
+                        )
+                    )
+
+        order.status = "cancelled"
+        order.updated_at = datetime.now(timezone.utc)
+
+        db.commit()
+        db.refresh(order)
+
+        return order
+
+    except HTTPException:
+        raise
+
+    except Exception:
+        db.rollback()
+        raise
+
+
+@router.patch(
+    "/{order_id}/items/{item_id}",
+    response_model=OrderItemResponse,
+)
+def update_order_item(
+    order_id: UUID,
+    item_id: UUID,
+    item_data: OrderItemUpdate,
+    db: Session = Depends(get_db),
+):
+    try:
+        order = db.scalar(
+            select(Order)
+            .where(Order.id == order_id)
+            .with_for_update()
+        )
+
+        if order is None:
+            raise HTTPException(status_code=404, detail="Order not found")
+
+        if order.status != "draft":
+            raise HTTPException(
+                status_code=400,
+                detail="Only draft order items can be updated",
+            )
+
+        item = db.scalar(
+            select(OrderItem)
+            .where(
+                OrderItem.id == item_id,
+                OrderItem.order_id == order.id,
+            )
+            .with_for_update()
+        )
+
+        if item is None:
+            raise HTTPException(status_code=404, detail="Order item not found")
+
+        product = db.scalar(
+            select(Product)
+            .where(Product.id == item.product_id)
+            .with_for_update()
+        )
+
+        if product is None or not product.active:
+            raise HTTPException(
+                status_code=404,
+                detail="Product not found or inactive",
+            )
+
+        if item_data.unit == "carton":
+            if product.wholesale_carton_price is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Carton price is not configured for this product",
+                )
+
+            base_units = item_data.quantity * product.units_per_carton
+            unit_price = product.wholesale_carton_price
+        else:
+            base_units = item_data.quantity
+            unit_price = product.wholesale_unit_price
+
+        # Include other items of the same product in the stock check.
+        other_items = db.scalars(
+            select(OrderItem).where(
+                OrderItem.order_id == order.id,
+                OrderItem.product_id == product.id,
+                OrderItem.id != item.id,
+            )
+        ).all()
+
+        total_required_units = base_units + sum(
+            other.base_units for other in other_items
+        )
+
+        if total_required_units > product.available_units:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "Insufficient available stock",
+                    "required_units": total_required_units,
+                    "available_units": product.available_units,
+                },
+            )
+
+        item.quantity = item_data.quantity
+        item.unit = item_data.unit
+        item.base_units = base_units
+        item.unit_price = unit_price
+        item.line_total = Decimal(item_data.quantity) * unit_price
+        item.product_version = product.version
+        item.quoted_available_units = product.available_units
+
+        db.flush()
+
+        # Recalculate total from all order items.
+        all_items = db.scalars(
+            select(OrderItem).where(OrderItem.order_id == order.id)
+        ).all()
+
+        order.total = sum(
+            (order_item.line_total for order_item in all_items),
+            Decimal("0"),
+        )
+        order.updated_at = datetime.now(timezone.utc)
+
+        db.commit()
+        db.refresh(item)
+
+        return item
+
+    except HTTPException:
+        db.rollback()
+        raise
+
+    except Exception:
+        db.rollback()
+        raise
+
+
+@router.delete(
+    "/{order_id}/items/{item_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_order_item(
+    order_id: UUID,
+    item_id: UUID,
+    db: Session = Depends(get_db),
+):
+    try:
+        order = db.scalar(
+            select(Order)
+            .where(Order.id == order_id)
+            .with_for_update()
+        )
+
+        if order is None:
+            raise HTTPException(status_code=404, detail="Order not found")
+
+        if order.status != "draft":
+            raise HTTPException(
+                status_code=400,
+                detail="Only draft order items can be deleted",
+            )
+
+        item = db.scalar(
+            select(OrderItem)
+            .where(
+                OrderItem.id == item_id,
+                OrderItem.order_id == order.id,
+            )
+            .with_for_update()
+        )
+
+        if item is None:
+            raise HTTPException(status_code=404, detail="Order item not found")
+
+        db.delete(item)
+        db.flush()
+
+        remaining_items = db.scalars(
+            select(OrderItem).where(OrderItem.order_id == order.id)
+        ).all()
+
+        order.total = sum(
+            (remaining_item.line_total for remaining_item in remaining_items),
+            Decimal("0"),
+        )
+        order.updated_at = datetime.now(timezone.utc)
+
+        db.commit()
+
+        return None
+
+    except HTTPException:
+        db.rollback()
+        raise
+
+    except Exception:
+        db.rollback()
+        raise

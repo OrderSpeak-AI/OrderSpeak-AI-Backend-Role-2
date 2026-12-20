@@ -29,3 +29,7 @@ class OrderItemResponse(BaseModel):
     product_version: int
     quoted_available_units: int | None = None
     created_at: datetime
+
+class OrderItemUpdate(BaseModel):
+    quantity: int = Field(gt=0)
+    unit: str = Field(pattern="^(unit|carton)$")
