@@ -7,6 +7,7 @@ from routers.customers import router as customers_router
 from routers.products import router as products_router
 from routers.orders import router as orders_router
 from routers.me import router as me_router
+from routers.voice_orders import router as voice_orders_router
 from routers.conversations import router as conversations_router
 from routers.dashboard import router as dashboard_router
 from fastapi import FastAPI, File, HTTPException, UploadFile
@@ -21,6 +22,7 @@ app.include_router(products_router)
 app.include_router(customers_router)
 app.include_router(orders_router)
 app.include_router(dashboard_router)
+app.include_router(voice_orders_router)
 app.include_router(dashboard_router)
 app.include_router(conversations_router)
 app.include_router(me_router)
