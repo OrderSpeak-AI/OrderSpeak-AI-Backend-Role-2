@@ -3,7 +3,7 @@ import re
 from decimal import Decimal
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from models.conversation import Conversation
@@ -21,6 +21,67 @@ class VoiceOrderService:
         if not value:
             return ""
         return re.sub(r"[^\w]+", " ", value.casefold()).strip()
+
+    @staticmethod
+    def search_product_candidates(
+        db: Session,
+        mentioned_name: str,
+        brand: str | None = None,
+        pack_size: str | None = None,
+        limit: int = 20,
+    ) -> list[Product]:
+        """
+        Search active database products using the words extracted by Groq.
+        Returns a limited list of possible product matches.
+        """
+
+        search_text = " ".join(
+            value
+            for value in [mentioned_name, brand, pack_size]
+            if value
+        )
+
+        tokens = list(
+            dict.fromkeys(
+                token
+                for token in VoiceOrderService.normalize(search_text).split()
+                if len(token) >= 2
+            )
+        )
+
+        if not tokens:
+            return []
+
+        searchable_fields = [
+            Product.name,
+            Product.brand,
+            Product.pack_size,
+            Product.category,
+            Product.sku,
+        ]
+
+        # Every search token must match at least one searchable field.
+        token_conditions = [
+            or_(
+                *[
+                    field.ilike(f"%{token}%")
+                    for field in searchable_fields
+                ]
+            )
+            for token in tokens
+        ]
+
+        statement = (
+            select(Product)
+            .where(
+                Product.active.is_(True),
+                and_(*token_conditions),
+            )
+            .order_by(Product.name.asc())
+            .limit(limit)
+        )
+
+        return db.scalars(statement).all()
 
     @staticmethod
     def process_order(
@@ -54,16 +115,11 @@ class VoiceOrderService:
                         "Conversation not found for this retailer",
                     )
 
-            # 3. Fetch actual active database products.
-            products = db.scalars(
-                select(Product).where(Product.active.is_(True))
-            ).all()
-
             matched_items = []
             required_stock = {}
             order_total = Decimal("0")
 
-            # 4. Match every extracted item against the database.
+            # 3. Match every requested item against database candidates.
             for item in request.items:
                 product_name = VoiceOrderService.normalize(
                     item.product_name
@@ -71,23 +127,33 @@ class VoiceOrderService:
                 brand = VoiceOrderService.normalize(item.brand)
                 pack_size = VoiceOrderService.normalize(item.pack_size)
 
+                candidates = VoiceOrderService.search_product_candidates(
+                    db=db,
+                    mentioned_name=item.product_name,
+                    brand=item.brand,
+                    pack_size=item.pack_size,
+                )
+
+                # Require an exact normalized product-name match.
                 candidates = [
                     product
-                    for product in products
+                    for product in candidates
                     if VoiceOrderService.normalize(product.name)
                     == product_name
                 ]
 
                 if brand:
                     candidates = [
-                        product for product in candidates
+                        product
+                        for product in candidates
                         if VoiceOrderService.normalize(product.brand)
                         == brand
                     ]
 
                 if pack_size:
                     candidates = [
-                        product for product in candidates
+                        product
+                        for product in candidates
                         if VoiceOrderService.normalize(product.pack_size)
                         == pack_size
                     ]
@@ -111,28 +177,34 @@ class VoiceOrderService:
                             "product_name": item.product_name,
                             "matches": [
                                 {
-                                    "id": str(p.id),
-                                    "name": p.name,
-                                    "brand": p.brand,
-                                    "pack_size": p.pack_size,
+                                    "id": str(product.id),
+                                    "name": product.name,
+                                    "brand": product.brand,
+                                    "pack_size": product.pack_size,
                                 }
-                                for p in candidates
+                                for product in candidates
                             ],
                         },
                     )
 
                 product = candidates[0]
 
-                # 5. Calculate quantity and price.
+                # 4. Calculate quantity and price.
                 if item.unit == "carton":
                     if product.wholesale_carton_price is None:
                         raise HTTPException(
-                            422,
-                            f"Carton price is not configured for {product.name}",
+                            status_code=422,
+                            detail=(
+                                f"Carton price is not configured "
+                                f"for {product.name}"
+                            ),
                         )
 
-                    base_units = item.quantity * product.units_per_carton
+                    base_units = (
+                        item.quantity * product.units_per_carton
+                    )
                     unit_price = product.wholesale_carton_price
+
                 else:
                     base_units = item.quantity
                     unit_price = product.wholesale_unit_price
@@ -144,19 +216,23 @@ class VoiceOrderService:
                 line_total = Decimal(item.quantity) * unit_price
                 order_total += line_total
 
-                matched_items.append({
-                    "product": product,
-                    "quantity": item.quantity,
-                    "unit": item.unit,
-                    "base_units": base_units,
-                    "unit_price": unit_price,
-                    "line_total": line_total,
-                })
+                matched_items.append(
+                    {
+                        "product": product,
+                        "quantity": item.quantity,
+                        "unit": item.unit,
+                        "base_units": base_units,
+                        "unit_price": unit_price,
+                        "line_total": line_total,
+                    }
+                )
 
-            # 6. Validate combined stock requirements.
+            # 5. Validate combined stock requirements.
             for product_id, required_units in required_stock.items():
                 product = next(
-                    p for p in products if p.id == product_id
+                    item_data["product"]
+                    for item_data in matched_items
+                    if item_data["product"].id == product_id
                 )
 
                 if required_units > product.available_units:
@@ -170,7 +246,7 @@ class VoiceOrderService:
                         },
                     )
 
-            # 7. Create the draft order.
+            # 6. Create the draft order.
             order = Order(
                 retailer_id=retailer.id,
                 conversation_id=request.conversation_id,
@@ -182,7 +258,7 @@ class VoiceOrderService:
             db.add(order)
             db.flush()
 
-            # 8. Add all matched order items.
+            # 7. Add all matched order items.
             response_items = []
 
             for item_data in matched_items:
@@ -205,18 +281,20 @@ class VoiceOrderService:
 
                 db.add(order_item)
 
-                response_items.append({
-                    "product_id": product.id,
-                    "product_name": product.name,
-                    "brand": product.brand,
-                    "pack_size": product.pack_size,
-                    "quantity": item_data["quantity"],
-                    "unit": item_data["unit"],
-                    "unit_price": item_data["unit_price"],
-                    "line_total": item_data["line_total"],
-                })
+                response_items.append(
+                    {
+                        "product_id": product.id,
+                        "product_name": product.name,
+                        "brand": product.brand,
+                        "pack_size": product.pack_size,
+                        "quantity": item_data["quantity"],
+                        "unit": item_data["unit"],
+                        "unit_price": item_data["unit_price"],
+                        "line_total": item_data["line_total"],
+                    }
+                )
 
-            # 9. Commit everything together.
+            # 8. Commit everything together.
             db.commit()
             db.refresh(order)
 
@@ -228,7 +306,10 @@ class VoiceOrderService:
                 "transcript": request.transcript,
                 "total": order.total,
                 "items": response_items,
-                "message": "Draft order created successfully. Awaiting retailer confirmation.",
+                "message": (
+                    "Draft order created successfully. "
+                    "Awaiting retailer confirmation."
+                ),
             }
 
         except Exception:

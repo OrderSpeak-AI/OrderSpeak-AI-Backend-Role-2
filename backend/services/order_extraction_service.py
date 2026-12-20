@@ -1,11 +1,10 @@
 
-import json
 import os
+from typing import Literal
 
 from dotenv import load_dotenv
 from groq import Groq
 from pydantic import BaseModel, ConfigDict, Field
-from typing import Literal
 
 
 load_dotenv()
@@ -14,10 +13,10 @@ load_dotenv()
 class ExtractedOrderItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    product_name: str | None = None
-    brand: str | None = None
-    pack_size: str | None = None
-    quantity: int | None = Field(default=None, gt=0)
+    mentioned_name: str = Field(min_length=1, max_length=255)
+    brand: str | None = Field(default=None, max_length=100)
+    pack_size: str | None = Field(default=None, max_length=100)
+    quantity: int | None = None
     unit: Literal["unit", "carton"] | None = None
 
 
@@ -32,7 +31,7 @@ class ExtractedOrder(BaseModel):
 class OrderExtractionService:
 
     @staticmethod
-    def extract_order(transcript: str, products: list) -> dict:
+    def extract_order(transcript: str) -> dict:
         api_key = os.getenv("GROQ_API_KEY")
         model = os.getenv("GROQ_CHAT_MODEL")
 
@@ -44,48 +43,41 @@ class OrderExtractionService:
 
         client = Groq(api_key=api_key)
 
-        # Give the model actual database products to avoid invented names.
-        catalog = [
-            {
-                "name": product.name,
-                "brand": product.brand,
-                "pack_size": product.pack_size,
-            }
-            for product in products
-        ]
-
         prompt = f"""
-You extract wholesale order details from retailer messages.
+Extract all products requested by the retailer.
 
-TRANSCRIPT:
+RETAILER MESSAGE:
 {transcript}
 
-AVAILABLE DATABASE PRODUCTS:
-{json.dumps(catalog, ensure_ascii=False)}
-
 RULES:
-1. Identify every product the retailer wants to order.
-2. Select product_name, brand and pack_size from the available database products.
-3. Never invent a product or database product name.
-4. Extract the requested quantity and unit.
-5. Use only "unit" or "carton" for unit.
-6. Do not guess missing or unclear quantities, brands, pack sizes or products.
-7. If essential details are unclear, set clarification_needed to true
-   and provide a short clarification_question.
-8. Return only valid JSON in this exact structure:
+1. Extract EVERY distinct product requested in the message.
+2. Return one item for each product.
+3. Extract the product name exactly as mentioned by the retailer.
+4. Extract brand and pack size only when explicitly stated.
+5. Extract the quantity and whether it is requested in units or cartons.
+6. Use only "unit" or "carton" for unit.
+7. Never invent product names, brands, pack sizes or quantities.
+8. If quantity or unit is unclear, return null for that field.
+9. If the message contains no identifiable product, return an empty items array.
+10. Do not combine different products into one item.
+11. If essential information is unclear, set clarification_needed to true
+    and provide a short clarification_question.
+12. Do not add explanations outside the JSON.
+
+Return JSON in this structure:
 
 {{
-  "items": [
-    {{
-      "product_name": "exact database product name",
-      "brand": "brand",
-      "pack_size": "pack size",
-      "quantity": 2,
-      "unit": "carton"
-    }}
-  ],
-  "clarification_needed": false,
-  "clarification_question": null
+    "items": [
+        {{
+            "mentioned_name": "product name from retailer message",
+            "brand": "brand or null",
+            "pack_size": "pack size or null",
+            "quantity": 2,
+            "unit": "carton"
+        }}
+    ],
+    "clarification_needed": false,
+    "clarification_question": null
 }}
 """
 
@@ -94,9 +86,16 @@ RULES:
             messages=[
                 {
                     "role": "system",
-                    "content": "You are a precise order extraction assistant. Return valid JSON only.",
+                    "content": (
+                        "You are a precise wholesale order extraction "
+                        "assistant. Extract all requested products. "
+                        "Return valid JSON only."
+                    ),
                 },
-                {"role": "user", "content": prompt},
+                {
+                    "role": "user",
+                    "content": prompt,
+                },
             ],
             temperature=0,
             response_format={"type": "json_object"},
