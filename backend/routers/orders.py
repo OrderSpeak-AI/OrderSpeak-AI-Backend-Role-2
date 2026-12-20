@@ -518,6 +518,104 @@ def cancel_order(
         raise
 
 
+@router.post("/{order_id}/fulfil")
+def fulfil_order(
+    order_id: UUID,
+    db: Session = Depends(get_db),
+):
+    order = db.scalar(
+        select(Order)
+        .where(Order.id == order_id)
+        .with_for_update()
+    )
+
+    if not order:
+        raise HTTPException(
+            status_code=404,
+            detail="Order not found",
+        )
+
+    if order.status == "fulfilled":
+        return {
+            "message": "Order is already fulfilled",
+            "order_id": order.id,
+            "status": order.status,
+        }
+
+    if order.status != "confirmed":
+        raise HTTPException(
+            status_code=400,
+            detail="Only confirmed orders can be fulfilled",
+        )
+
+    order.status = "fulfilled"
+
+    db.commit()
+    db.refresh(order)
+
+    return {
+        "message": "Order fulfilled successfully",
+        "order_id": order.id,
+        "status": order.status,
+    }
+
+
+@router.get("/{order_id}/invoice")
+def get_order_invoice(
+    order_id: UUID,
+    db: Session = Depends(get_db),
+):
+    # Find the order
+    order = db.scalar(
+        select(Order).where(Order.id == order_id)
+    )
+
+    if not order:
+        raise HTTPException(
+            status_code=404,
+            detail="Order not found",
+        )
+
+    # Invoices are available only for confirmed or fulfilled orders
+    if order.status not in ["confirmed", "fulfilled"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Invoice is only available for confirmed or fulfilled orders",
+        )
+
+    # Fetch order items
+    items = db.scalars(
+        select(OrderItem).where(
+            OrderItem.order_id == order.id
+        )
+    ).all()
+
+    return {
+        "invoice": {
+            "order_id": order.id,
+            "retailer_id": order.retailer_id,
+            "retailer_name": order.retailer_name_snapshot,
+            "order_date": order.created_at,
+            "confirmed_at": order.confirmed_at,
+            "status": order.status,
+            "total": order.total,
+        },
+        "items": [
+            {
+                "product_id": item.product_id,
+                "sku": item.sku_snapshot,
+                "product_name": item.name_snapshot,
+                "pack_size": item.pack_snapshot,
+                "quantity": item.quantity,
+                "unit": item.unit,
+                "unit_price": item.unit_price,
+                "line_total": item.line_total,
+            }
+            for item in items
+        ],
+    }
+
+
 @router.patch(
     "/{order_id}/items/{item_id}",
     response_model=OrderItemResponse,
