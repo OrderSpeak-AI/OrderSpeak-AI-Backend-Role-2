@@ -1,7 +1,14 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
+from datetime import datetime
+from uuid import UUID
+from datetime import datetime, timezone
+from uuid import UUID, uuid4
 
+from fastapi import HTTPException
+from pydantic import BaseModel, Field
+from fastapi import HTTPException
 from database.connection import get_db
 from models.conversation import Conversation
 from models.message import Message
@@ -12,7 +19,10 @@ router = APIRouter(
     tags=["Conversations"],
 )
 
-
+class StaffMessageCreate(BaseModel):
+    text: str = Field(min_length=1)
+    sender_id: UUID | None = None
+    client_message_id: str | None = None
 @router.get("/")
 def get_conversations(
     limit: int = Query(default=50, ge=1, le=100),
@@ -74,3 +84,137 @@ def get_conversations(
         })
 
     return conversations
+
+
+@router.get("/{conversation_id}/messages")
+def get_conversation_messages(
+    conversation_id: UUID,
+    since: datetime | None = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    # Check whether the conversation exists
+    conversation = db.scalar(
+        select(Conversation).where(
+            Conversation.id == conversation_id
+        )
+    )
+
+    if not conversation:
+        raise HTTPException(
+            status_code=404,
+            detail="Conversation not found",
+        )
+
+    # Fetch messages
+    statement = select(Message).where(
+        Message.conversation_id == conversation_id
+    )
+
+    # Fetch only messages created after the supplied timestamp
+    if since:
+        statement = statement.where(
+            Message.created_at > since
+        )
+
+    statement = statement.order_by(
+        Message.created_at.asc(),
+        Message.id.asc(),
+    )
+
+    messages = db.scalars(statement).all()
+
+    return [
+        {
+            "id": message.id,
+            "conversation_id": message.conversation_id,
+            "sender_id": message.sender_id,
+            "kind": message.kind,
+            "text": message.text,
+            "transcript": message.transcript,
+            "audio_key": message.audio_key,
+            "draft_order_id": message.draft_order_id,
+            "processing_status": message.processing_status,
+            "processed_revision": message.processed_revision,
+            "client_message_id": message.client_message_id,
+            "created_at": message.created_at,
+        }
+        for message in messages
+    ]
+
+
+@router.post("/{conversation_id}/messages")
+def create_conversation_message(
+    conversation_id: UUID,
+    payload: StaffMessageCreate,
+    db: Session = Depends(get_db),
+):
+    # Check whether the conversation exists
+    conversation = db.scalar(
+        select(Conversation).where(
+            Conversation.id == conversation_id
+        )
+    )
+
+    if not conversation:
+        raise HTTPException(
+            status_code=404,
+            detail="Conversation not found",
+        )
+
+    message_text = payload.text.strip()
+
+    if not message_text:
+        raise HTTPException(
+            status_code=422,
+            detail="Message text cannot be empty",
+        )
+
+    # Generate an ID if the frontend did not provide one
+    client_message_id = (
+        payload.client_message_id or str(uuid4())
+    )
+
+    # Prevent duplicate messages when the same request is retried
+    existing_message = db.scalar(
+        select(Message).where(
+            Message.conversation_id == conversation_id,
+            Message.client_message_id == client_message_id,
+        )
+    )
+
+    if existing_message:
+        return {
+            "id": existing_message.id,
+            "conversation_id": existing_message.conversation_id,
+            "sender_id": existing_message.sender_id,
+            "kind": existing_message.kind,
+            "text": existing_message.text,
+            "client_message_id": existing_message.client_message_id,
+            "created_at": existing_message.created_at,
+        }
+
+    # Create the staff reply
+    message = Message(
+        conversation_id=conversation_id,
+        sender_id=payload.sender_id,
+        kind="text",
+        text=message_text,
+        processing_status="pending",
+        client_message_id=client_message_id,
+    )
+
+    conversation.updated_at = datetime.now(timezone.utc)
+
+    db.add(message)
+    db.commit()
+    db.refresh(message)
+
+    return {
+        "id": message.id,
+        "conversation_id": message.conversation_id,
+        "sender_id": message.sender_id,
+        "kind": message.kind,
+        "text": message.text,
+        "client_message_id": message.client_message_id,
+        "created_at": message.created_at,
+    }
