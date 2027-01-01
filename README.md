@@ -1,3 +1,5 @@
+> For the integrated distributor dashboard, see backend/RELEASE.md. The service entry point is release:app from backend/. The original Node and main.py prototype instructions below are for local development only.
+
 # OrderSpeak AI — Voice-to-Order Management System
 
 OrderSpeak AI helps Pakistani grocery retailers place wholesale orders through text messages and voice notes. A shopkeeper can request products in English, Roman Urdu or Urdu, review prices and availability, clarify ambiguous items, and confirm an order before stock is reserved.
@@ -367,11 +369,11 @@ DB_HOST=your_supabase_database_host
 DB_PORT=5432
 DB_NAME=postgres
 DB_USER=your_database_user
-DB_PASSWORD=your_database_password
+DB_PASSWORD=
 DB_SSLMODE=require
 
 SUPABASE_URL=your_supabase_project_url
-SUPABASE_ANON_KEY=your_supabase_anon_or_publishable_key
+SUPABASE_ANON_KEY=
 ```
 
 Use the PostgreSQL database password, not your Supabase account login password.
@@ -619,7 +621,7 @@ Groq integration is optional.
 Copy `.env.example` to `.env` if provided by the prototype and configure:
 
 ```env
-GROQ_API_KEY=your_groq_api_key
+GROQ_API_KEY=
 ```
 
 Optional model settings:
