@@ -1,4 +1,3 @@
-
 import os
 from typing import Literal
 
@@ -16,7 +15,7 @@ class ExtractedOrderItem(BaseModel):
     mentioned_name: str = Field(min_length=1, max_length=255)
     brand: str | None = Field(default=None, max_length=100)
     pack_size: str | None = Field(default=None, max_length=100)
-    quantity: int | None = None
+    quantity: int | None = Field(default=None, strict=True, ge=1, le=1000)
     unit: Literal["unit", "carton"] | None = None
 
 
@@ -29,7 +28,6 @@ class ExtractedOrder(BaseModel):
 
 
 class OrderExtractionService:
-
     @staticmethod
     def extract_order(transcript: str) -> dict:
         api_key = os.getenv("GROQ_API_KEY")
@@ -41,7 +39,7 @@ class OrderExtractionService:
         if not model:
             raise ValueError("GROQ_CHAT_MODEL is not configured")
 
-        client = Groq(api_key=api_key)
+        client = Groq(api_key=api_key, timeout=20, max_retries=0)
 
         prompt = f"""
 Extract all products requested by the retailer.
