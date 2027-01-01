@@ -2,7 +2,6 @@ from __future__ import annotations
 import os, tempfile, threading
 from pathlib import Path
 from typing import Optional
-from routers.dashboard import router as dashboard_router
 from routers.customers import router as customers_router
 from routers.products import router as products_router
 from routers.orders import router as orders_router
@@ -21,7 +20,6 @@ app=FastAPI(title="OrderSpeak Urdu Speech Service",version="1.0.0")
 app.include_router(products_router)
 app.include_router(customers_router)
 app.include_router(orders_router)
-app.include_router(dashboard_router)
 app.include_router(voice_orders_router)
 app.include_router(dashboard_router)
 app.include_router(conversations_router)
